@@ -1,0 +1,9 @@
+streamlit
+torch
+torchvision
+monai==1.1.0
+nibabel
+numpy
+pandas
+matplotlib
+sqlalchemy
