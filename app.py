@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from backend.database import SessionLocal, Visit
+from backend.database import SessionLocal, Visit, init_db
 from backend.demo import demo_case
 from backend.visuals import best_slice, difference, html_report, overlay
 
@@ -14,6 +14,7 @@ MODEL_PATH = "models/best_unet_brats_binary.pth"
 MODALITIES = ["T1", "ADC", "T2", "FLAIR"]
 
 st.set_page_config(page_title="NeuroTrack · Brain Tumor Progression", page_icon="🧠", layout="wide")
+init_db()
 
 # ---------------------------------------------------------------- styling
 st.markdown(
@@ -76,6 +77,15 @@ def status_style(pc):
     return "#94A3B8", "#94A3B822", "Stable"
 
 
+def detect_modality(filename):
+    """Guess the MRI modality from a file name (FLAIR is checked before T1/T2)."""
+    n = filename.lower()
+    for key, mod in (("flair", "FLAIR"), ("adc", "ADC"), ("t2", "T2"), ("t1", "T1")):
+        if key in n:
+            return mod
+    return None
+
+
 def save_uploaded_file(uploaded_file, save_dir, filename):
     os.makedirs(save_dir, exist_ok=True)
     path = os.path.join(save_dir, filename)
@@ -132,7 +142,7 @@ tab_analyze, tab_timeline, tab_how = st.tabs(["Analysis", "Patient timeline", "H
 with tab_analyze:
     if mode.startswith("✨"):
         st.info("You're in demo mode: the scans below are a **synthetic phantom**, not patient data.", icon="✨")
-        if st.button("Run demo analysis", type="primary", use_container_width=True) or "result" not in st.session_state:
+        if st.button("Run demo analysis", type="primary", width="stretch") or "result" not in st.session_state:
             mp, vp, mq, vq = demo_case()
             st.session_state.update(
                 result=compute_result(mp, mq), mask_pre=mp, mask_post=mq, vol_pre=vp, vol_post=vq,
@@ -148,20 +158,33 @@ with tab_analyze:
                 "or switch to the interactive demo in the sidebar.",
                 icon="⚠️",
             )
+        st.markdown("Drop the **four MRI files for each scan** (T1, ADC, T2, FLAIR). Modalities are recognised "
+                    "from the file names, e.g. `patient01_flair.nii.gz`.")
         c_pre, c_post = st.columns(2, gap="large")
         uploads = {}
         for col, phase, title in [(c_pre, "pre", "Before treatment"), (c_post, "post", "After treatment")]:
             with col:
                 st.markdown(f"#### {title}")
-                grid = st.columns(2)
-                for i, m in enumerate(MODALITIES):
-                    with grid[i % 2]:
-                        uploads[(phase, m)] = st.file_uploader(m, type=["nii", "gz"], key=f"{phase}_{m}")
-                done = sum(uploads[(phase, m)] is not None for m in MODALITIES)
-                st.progress(done / 4, text=f"{done} of 4 modalities uploaded")
+                files = st.file_uploader(f"{title} files", type=["nii", "gz"], accept_multiple_files=True,
+                                         key=f"{phase}_files", label_visibility="collapsed")
+                found, unknown = {}, []
+                for f in files or []:
+                    m = detect_modality(f.name)
+                    if m is None or m in found:
+                        unknown.append(f.name)
+                    else:
+                        found[m] = f
+                for m in MODALITIES:
+                    uploads[(phase, m)] = found.get(m)
+                st.markdown(" ".join(
+                    f"<span class='pill' style='{'' if m in found else 'opacity:.35'}'>{'✓ ' if m in found else ''}{m}</span>"
+                    for m in MODALITIES), unsafe_allow_html=True)
+                if unknown:
+                    st.warning("Couldn't tell the modality of: " + ", ".join(unknown) +
+                               ". Include T1, ADC, T2 or FLAIR in each file name, one file per modality.")
 
         ready = all(uploads.values()) and patient_id.strip() and model_available()
-        if st.button("Analyze scans", type="primary", use_container_width=True, disabled=not ready):
+        if st.button("Analyze scans", type="primary", width="stretch", disabled=not ready):
             visit_date = datetime.date.today().isoformat()
             base_dir = os.path.join("uploads", "patients", patient_id, visit_date)
             files = {"pre": {}, "post": {}}
@@ -229,9 +252,9 @@ with tab_analyze:
         img_pre = overlay(vp[modality], mp, idx, axis, show_mask=show)
         img_post = overlay(vq[modality], mq, idx, axis, show_mask=show)
         img_diff = difference(vq[modality], mp, mq, idx, axis)
-        i1.image(img_pre, caption="Before treatment", use_container_width=True)
-        i2.image(img_post, caption="After treatment", use_container_width=True)
-        i3.image(img_diff, caption="Change map", use_container_width=True)
+        i1.image(img_pre, caption="Before treatment", width="stretch")
+        i2.image(img_post, caption="After treatment", width="stretch")
+        i3.image(img_diff, caption="Change map", width="stretch")
         st.markdown(
             "<p class='legend'><span><i class='dot' style='background:#38BDF8'></i>Segmented tumor</span>"
             "<span><i class='dot' style='background:#F87171'></i>New tumor</span>"
@@ -250,7 +273,7 @@ with tab_analyze:
         fig.update_layout(title="Tumor area per slice", height=260, margin=dict(l=10, r=10, t=40, b=10),
                           paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                           xaxis_title=f"{plane} slice", yaxis_title="voxels", legend=dict(orientation="h"))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         pid = st.session_state.get("pid", "patient")
         report = html_report(pid, r, overlay(vp["FLAIR"], mp, default, axis),
@@ -258,11 +281,11 @@ with tab_analyze:
                              difference(vq["FLAIR"], mp, mq, default, axis), demo=st.session_state.get("demo", False))
         d1, d2 = st.columns(2)
         d1.download_button("⬇️ Download report (HTML)", report, file_name=f"report_{pid}.html",
-                           mime="text/html", use_container_width=True)
+                           mime="text/html", width="stretch")
         csv = pd.DataFrame([{"patient_id": pid, "volume_pre": r["volume_pre"], "volume_post": r["volume_post"],
                              "percent_change": pc, "status": r["status"]}]).to_csv(index=False)
         d2.download_button("⬇️ Download measurements (CSV)", csv, file_name=f"measurements_{pid}.csv",
-                           mime="text/csv", use_container_width=True)
+                           mime="text/csv", width="stretch")
 
 # ---------------------------------------------------------------- timeline tab
 with tab_timeline:
@@ -285,11 +308,12 @@ with tab_timeline:
         sub = df[df["Patient ID"] == pick]
         fig = go.Figure(go.Scatter(x=sub["Date"], y=sub["Tumor Volume"], mode="lines+markers",
                                    line=dict(color="#38BDF8", width=3), marker=dict(size=10)))
+        fig.update_xaxes(type="date", tickformat="%d %b %Y")
         fig.update_layout(title=f"Tumor volume over time · {pick}", height=360,
                           paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                           yaxis_title="tumor voxels", margin=dict(l=10, r=10, t=40, b=10))
-        st.plotly_chart(fig, use_container_width=True)
-        st.dataframe(sub, use_container_width=True, hide_index=True)
+        st.plotly_chart(fig, width="stretch")
+        st.dataframe(sub, width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------- how it works
 with tab_how:

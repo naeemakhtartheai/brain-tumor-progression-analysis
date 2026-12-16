@@ -46,28 +46,44 @@ flowchart LR
 
 ## Setup
 
-Requires Python 3.10+. A CUDA GPU is optional; the app falls back to CPU.
+Requires Python 3.10–3.12. A CUDA GPU is optional; the app runs on CPU.
+
+**Windows (one click):** download or clone the repo, then double-click `run.bat`. It creates a virtual environment, installs everything and opens the app.
+
+**macOS / Linux:**
 
 ```bash
 git clone https://github.com/naeemakhtartheai/brain-tumor-progression-analysis.git
 cd brain-tumor-progression-analysis
-python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+./run.sh
 ```
 
-**Model weights** are not stored in git. Place the trained file at `models/best_unet_brats_binary.pth` before running.
+**Manual:**
 
 ```bash
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
+pip install -r requirements.txt
 streamlit run app.py
 ```
 
-No weights yet? The app opens in **Interactive demo** mode, so you can try everything straight away.
+> Always install from `requirements.txt` into a fresh virtual environment. An older global install (for example MONAI 1.1, which doesn't work on Python 3.12) causes import errors.
+
+The app opens in **Interactive demo** mode, so no weights are needed to try it. To analyze real scans, place the trained file at `models/best_unet_brats_binary.pth` and switch to **Analyze my scans**.
 
 ![Report](docs/report.png)
 
+## Tests
+
+```bash
+pip install pytest
+pytest -q
+```
+
+The tests cover the metrics, the visuals and report, modality detection, and a real inference pass with randomly initialized weights.
+
 ## Input
 
-Per visit, 8 files in `.nii` or `.nii.gz`:
+Per visit, 8 files in `.nii` or `.nii.gz`. Drop all four files for a scan at once; the modality is read from each file name (`flair`, `adc`, `t2`, `t1`):
 
 | Scan | Modalities |
 |---|---|
