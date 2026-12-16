@@ -4,6 +4,16 @@ Segment brain tumors in multi-modal MRI with a 3D U-Net, measure tumor size, and
 
 > ⚠️ Research and portfolio project. Not a medical device and not validated for clinical use.
 
+![NeuroTrack app](docs/screenshot.png)
+
+## Highlights
+
+- **Interactive demo mode:** explore every feature instantly on a synthetic phantom, with no scans or model weights needed.
+- **Slice-by-slice viewer:** scroll any plane (axial, coronal, sagittal) and modality, with the tumor mask overlaid on the before and after scans.
+- **Change map:** new tumor in red, resolved in green, unchanged in violet.
+- **Tumor area per slice** chart and **patient timeline** across visits.
+- **One-click report:** a polished, self-contained HTML report plus CSV measurements.
+
 ## What it does
 
 1. You upload two MRI studies for one patient: pre-treatment and post-treatment, each with four modalities (T1, ADC, T2, FLAIR) in NIfTI format.
@@ -30,27 +40,50 @@ flowchart LR
 | `backend/model.py` | Builds the 3D U-Net (channels 16→256, 2 residual units) and loads weights |
 | `backend/inference_progression.py` | Preprocessing, sliding-window inference, volume and progression logic |
 | `backend/database.py` | SQLAlchemy models for patients and visits |
+| `backend/metrics.py` | Tumor volume and progression logic (pure NumPy) |
+| `backend/visuals.py` | Slice overlays, change map, HTML report |
+| `backend/demo.py` | Synthetic phantom for demo mode |
 
 ## Setup
 
-Requires Python 3.10+. A CUDA GPU is optional; the app falls back to CPU.
+Requires Python 3.10–3.12. A CUDA GPU is optional; the app runs on CPU.
+
+**Windows (one click):** download or clone the repo, then double-click `run.bat`. It creates a virtual environment, installs everything and opens the app.
+
+**macOS / Linux:**
 
 ```bash
 git clone https://github.com/naeemakhtartheai/brain-tumor-progression-analysis.git
 cd brain-tumor-progression-analysis
-python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+./run.sh
 ```
 
-**Model weights** are not stored in git. Place the trained file at `models/best_unet_brats_binary.pth` before running.
+**Manual:**
 
 ```bash
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
+pip install -r requirements.txt
 streamlit run app.py
 ```
 
+> Always install from `requirements.txt` into a fresh virtual environment. An older global install (for example MONAI 1.1, which doesn't work on Python 3.12) causes import errors.
+
+The app opens in **Interactive demo** mode, so no weights are needed to try it. To analyze real scans, place the trained file at `models/best_unet_brats_binary.pth` and switch to **Analyze my scans**.
+
+![Report](docs/report.png)
+
+## Tests
+
+```bash
+pip install pytest
+pytest -q
+```
+
+The tests cover the metrics, the visuals and report, modality detection, and a real inference pass with randomly initialized weights.
+
 ## Input
 
-Per visit, 8 files in `.nii` or `.nii.gz`:
+Per visit, 8 files in `.nii` or `.nii.gz`. Drop all four files for a scan at once; the modality is read from each file name (`flair`, `adc`, `t2`, `t1`):
 
 | Scan | Modalities |
 |---|---|
@@ -61,7 +94,7 @@ The channel order must match the order the model was trained with.
 
 ## Tech
 
-PyTorch · MONAI · NiBabel · Streamlit · SQLAlchemy / SQLite · pandas · Matplotlib
+PyTorch · MONAI · NiBabel · Streamlit · Plotly · SQLAlchemy / SQLite · pandas · Pillow
 
 ## Limitations
 
