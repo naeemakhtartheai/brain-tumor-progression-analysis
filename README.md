@@ -1,74 +1,82 @@
-🧠 Brain Tumor Progression Analysis System
+# Brain Tumor Progression Analysis
 
+Segment brain tumors in multi-modal MRI with a 3D U-Net, measure tumor size, and compare a patient's pre- and post-treatment scans to flag **progression**, **regression**, or **stable disease**.
 
+> ⚠️ Research and portfolio project. Not a medical device and not validated for clinical use.
 
-A Streamlit-based medical imaging application for brain tumor progression analysis using multi-modal MRI scans and deep learning (3D U-Net with MONAI).
+## What it does
 
-This system automatically segments brain tumors, computes tumor volume, and evaluates progression or regression by comparing pre-treatment and post-treatment MRI scans.
+1. You upload two MRI studies for one patient: pre-treatment and post-treatment, each with four modalities (T1, ADC, T2, FLAIR) in NIfTI format.
+2. Each study is preprocessed (resized to 128×128×128, intensities scaled to 0–1) and stacked into a 4-channel volume.
+3. A MONAI 3D U-Net segments the tumor with sliding-window inference (96³ patches, 50% overlap), thresholded at 0.5.
+4. Tumor size is computed for both scans and compared: any increase is labelled Progression, any decrease Regression, and identical size Stable. The percent change is reported alongside.
+5. Each result is stored as a visit in SQLite, and the dashboard shows the patient's history.
 
- Key Features
+## Architecture
 
- Multi-modal MRI input (T1, ADC, T2, FLAIR)
+```mermaid
+flowchart LR
+    A[Streamlit UI<br/>upload 8 NIfTI files] --> B[Preprocess<br/>resize 128³, scale 0-1]
+    B --> C[3D U-Net<br/>MONAI, 4 in / 1 out]
+    C --> D[Tumor mask<br/>pre and post]
+    D --> E[Volume and % change<br/>progression rule]
+    E --> F[(SQLite<br/>visit history)]
+    F --> A
+```
 
- 3D U-Net tumor segmentation (MONAI + PyTorch)
+| File | Role |
+|---|---|
+| `app.py` | Streamlit UI: patient info, uploads, results, dashboard |
+| `backend/model.py` | Builds the 3D U-Net (channels 16→256, 2 residual units) and loads weights |
+| `backend/inference_progression.py` | Preprocessing, sliding-window inference, volume and progression logic |
+| `backend/database.py` | SQLAlchemy models for patients and visits |
 
- Tumor volume estimation (mm³)
+## Setup
 
- Progression analysis
+Requires Python 3.10+. A CUDA GPU is optional; the app falls back to CPU.
 
-Progression (tumor growth)
-
-Regression (tumor shrinkage)
-
-Stable disease
-
-
-
-🗄 Patient visit tracking with database
-
-
-
-
-
-🏗 Project Structure
-.
-├── app.py                         # Streamlit frontend
-├── backend/
-│   ├── model.py                   # Model loader
-│   ├── inference_progression.py   # Preprocessing & inference logic
-│   └── database.py                # Database models
-├── models/
-│   └── best_unet_brats_binary.pth # Trained 3D U-Net model
-├── uploads/
-│   └── patients/                  # Uploaded MRI scans
-├── requirements.txt
-└── README.md
-
-Input Data
-
-Each patient visit requires 8 MRI files in NIfTI format:
-
-Scan Type	Modalities
-Pre-treatment	T1, ADC , T2, FLAIR
-Post-treatment	T1, ADC , T2, FLAIR
-
-✔ Supported formats: .nii, .nii.gz
-
-⚙️ Installation
-1️⃣ Clone the repository
-git clone https://github.com/your-username/brain-tumor-progression.git
-cd brain-tumor-progression
-
-2️⃣ Create a virtual environment
-python -m venv venv
-source venv/bin/activate      # Linux / macOS
-venv\Scripts\activate         # Windows
-
-3️⃣ Install dependencies
+```bash
+git clone https://github.com/naeemakhtartheai/brain-tumor-progression-analysis.git
+cd brain-tumor-progression-analysis
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
 pip install -r requirements.txt
+```
 
-🚀 Run the Application
+**Model weights** are not stored in git. Place the trained file at `models/best_unet_brats_binary.pth` before running.
+
+```bash
 streamlit run app.py
+```
 
+## Input
 
-The app will open automatically in your browser.
+Per visit, 8 files in `.nii` or `.nii.gz`:
+
+| Scan | Modalities |
+|---|---|
+| Pre-treatment | T1, ADC, T2, FLAIR |
+| Post-treatment | T1, ADC, T2, FLAIR |
+
+The channel order must match the order the model was trained with.
+
+## Tech
+
+PyTorch · MONAI · NiBabel · Streamlit · SQLAlchemy / SQLite · pandas · Matplotlib
+
+## Limitations
+
+- **Volume is a voxel count in the resized 128³ space**, not true mm³. Converting to physical volume needs the original voxel spacing.
+- Scans are resized, not resampled to a common spacing or registered, so pre/post comparisons assume similar acquisition.
+- Binary segmentation only (tumor vs. background); no sub-region labels.
+- Any change in size flips the label; there is no tolerance band, and this is not a clinical criterion such as RANO.
+- No evaluation metrics are published in this repo yet.
+
+## Roadmap
+
+- Resample to physical spacing and report true mm³
+- Publish validation Dice scores
+- Serve the model through a FastAPI endpoint with Docker
+
+## License
+
+MIT

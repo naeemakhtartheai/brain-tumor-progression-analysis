@@ -2,7 +2,9 @@ from sqlalchemy import create_engine, Column, Integer, String, Float, DateTime
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 import datetime
+import os
 
+os.makedirs("database", exist_ok=True)
 engine = create_engine("sqlite:///database/patients.db")
 Base = declarative_base()
 
