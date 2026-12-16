@@ -6,4 +6,6 @@ nibabel
 numpy
 pandas
 matplotlib
+plotly
+Pillow
 sqlalchemy

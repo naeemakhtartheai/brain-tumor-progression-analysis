@@ -1,186 +1,318 @@
-import os
 import datetime
-import streamlit as st
+import os
+
+import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
 
-from backend.model import load_model
-from backend.inference_progression import infer, tumor_progression
 from backend.database import SessionLocal, Visit
+from backend.demo import demo_case
+from backend.visuals import best_slice, difference, html_report, overlay
 
-# -------------------------------
-# Helper function to save uploaded files
-# -------------------------------
-def save_uploaded_file(uploaded_file, save_dir, filename):
-    """
-    Save Streamlit uploaded file to disk and return the file path.
-    """
-    os.makedirs(save_dir, exist_ok=True)
-    file_path = os.path.join(save_dir, filename)
-    
-    with open(file_path, "wb") as f:
-        f.write(uploaded_file.getbuffer())
-    
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Failed to save uploaded file: {file_path}")
-    
-    return file_path
-
-# -------------------------------
-# Streamlit config
-# -------------------------------
-st.set_page_config(page_title="Tumor Progression Analysis", layout="wide")
-
-# -------------------------------
-# Load model & DB
-# -------------------------------
-@st.cache_resource
-def get_model():
-    return load_model("models/best_unet_brats_binary.pth")
-
-model = get_model()
-db = SessionLocal()
-
-# -------------------------------
-# UI Header
-# -------------------------------
-st.title("🧠 Brain Tumor Progression Analysis")
-
-# -------------------------------
-# Sidebar: Patient Info
-# -------------------------------
-st.sidebar.header("Patient Info")
-patient_id = st.sidebar.text_input("Patient ID")
-name = st.sidebar.text_input("Name (optional)")
-age = st.sidebar.number_input("Age", 1, 120)
-gender = st.sidebar.selectbox("Gender", ["Male", "Female", "Other"])
-
-# -------------------------------
-# Upload Section
-# -------------------------------
+MODEL_PATH = "models/best_unet_brats_binary.pth"
 MODALITIES = ["T1", "ADC", "T2", "FLAIR"]
 
-st.subheader("Pre-treatment Scan")
-uploaded_pre = {}
-for m in MODALITIES:
-    uploaded_pre[m] = st.file_uploader(f"Pre {m}", type=["nii", "nii.gz"], key=f"pre_{m}")
+st.set_page_config(page_title="NeuroTrack · Brain Tumor Progression", page_icon="🧠", layout="wide")
 
-st.subheader("Post-treatment Scan")
-uploaded_post = {}
-for m in MODALITIES:
-    uploaded_post[m] = st.file_uploader(f"Post {m}", type=["nii", "nii.gz"], key=f"post_{m}")
+# ---------------------------------------------------------------- styling
+st.markdown(
+    """
+<style>
+html, body, [class*="css"] { font-family: 'Inter', 'Segoe UI', sans-serif; }
+.block-container { padding-top: 2rem; max-width: 1250px; }
+.hero { background: radial-gradient(1200px 300px at 10% -20%, #38BDF833, transparent),
+        linear-gradient(135deg, #17223A 0%, #101827 70%);
+        border: 1px solid #24324F; border-radius: 20px; padding: 34px 38px; margin-bottom: 22px; }
+.hero h1 { font-size: 2.3rem; margin: 0 0 6px 0; letter-spacing: -0.02em; }
+.hero p { color: #94A3B8; font-size: 1.05rem; margin: 0; max-width: 760px; }
+.pills { margin-top: 18px; }
+.pill { display: inline-block; padding: 6px 12px; margin: 0 8px 8px 0; border-radius: 999px;
+        background: #38BDF81A; border: 1px solid #38BDF855; color: #BAE6FD; font-size: 0.85rem; }
+.card { background: #17223A; border: 1px solid #24324F; border-radius: 16px; padding: 18px 20px; height: 100%; }
+.card .k { color: #94A3B8; font-size: 0.78rem; text-transform: uppercase; letter-spacing: .08em; }
+.card .v { font-size: 1.9rem; font-weight: 700; margin-top: 4px; }
+.card .s { color: #94A3B8; font-size: 0.85rem; }
+.badge { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: .9rem; }
+.legend span { margin-right: 18px; font-size: .9rem; color: #CBD5E1; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.step { color: #94A3B8; font-size: .9rem; }
+.step b { color: #38BDF8; }
+.disclaimer { color: #64748B; font-size: .8rem; margin-top: 30px; }
+div[data-testid="stFileUploader"] section { padding: 10px; }
+button[kind="primary"] { color: #0B1220 !important; font-weight: 600; }
+</style>
+""",
+    unsafe_allow_html=True,
+)
 
-# -------------------------------
-# Run Analysis
-# -------------------------------
-if st.button("🚀 Run Analysis"):
 
-    if not patient_id.strip():
-        st.error("❌ Patient ID is required")
-        st.stop()
+# ---------------------------------------------------------------- helpers
+@st.cache_resource(show_spinner="Loading the 3D U-Net…")
+def get_model():
+    from backend.model import load_model  # torch is imported only when needed
 
-    if not all(uploaded_pre.values()) or not all(uploaded_post.values()):
-        st.warning("⚠️ Please upload all 4 MRI modalities for pre and post scans")
-        st.stop()
+    return load_model(MODEL_PATH)
 
-    # -------------------------------
-    # Create directory to save uploads
-    # -------------------------------
-    visit_date = datetime.date.today().isoformat()
-    base_dir = os.path.join("uploads", "patients", patient_id, visit_date)
-    os.makedirs(base_dir, exist_ok=True)
 
-    # -------------------------------
-    # Save uploaded files to disk
-    # -------------------------------
-    files_pre = {}
-    files_post = {}
-    for k in MODALITIES:
-        files_pre[k] = save_uploaded_file(uploaded_pre[k], base_dir, f"pre_{k}.nii.gz")
-        files_post[k] = save_uploaded_file(uploaded_post[k], base_dir, f"post_{k}.nii.gz")
+def model_available():
+    return os.path.exists(MODEL_PATH)
 
-    # Optional: debug file paths
-    for k in MODALITIES:
-        st.write(f"{k} pre saved to: {files_pre[k]}")
-        st.write(f"{k} post saved to: {files_post[k]}")
 
-    # -------------------------------
-    # Run inference
-    # -------------------------------
-    try:
-        with st.spinner("Running tumor segmentation..."):
-            mask_pre = infer(model, files_pre)
-            mask_post = infer(model, files_post)
+def card(label, value, sub="", color=None):
+    style = f"color:{color}" if color else ""
+    st.markdown(
+        f"<div class='card'><div class='k'>{label}</div><div class='v' style='{style}'>{value}</div>"
+        f"<div class='s'>{sub}</div></div>",
+        unsafe_allow_html=True,
+    )
 
-        # -------------------------------
-        # Compute progression
-        # -------------------------------
-        result = tumor_progression(mask_pre, mask_post)
 
-        # -------------------------------
-        # Save to database
-        # -------------------------------
-        visit = Visit(
-            patient_id=patient_id,
-            visit_date=datetime.datetime.now(),
-            tumor_volume=result["volume_post"],
-            percent_change=result["percent_change"],
-            status=result["status"]
+def status_style(pc):
+    if pc > 0:
+        return "#F87171", "#F8717122", "Progression"
+    if pc < 0:
+        return "#34D399", "#34D39922", "Regression"
+    return "#94A3B8", "#94A3B822", "Stable"
+
+
+def save_uploaded_file(uploaded_file, save_dir, filename):
+    os.makedirs(save_dir, exist_ok=True)
+    path = os.path.join(save_dir, filename)
+    with open(path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    return path
+
+
+def compute_result(mask_pre, mask_post):
+    from backend.metrics import tumor_progression
+
+    return tumor_progression(mask_pre, mask_post)
+
+
+# ---------------------------------------------------------------- sidebar
+with st.sidebar:
+    st.markdown("## 🧠 NeuroTrack")
+    st.caption("Brain tumor segmentation and progression tracking from multi-modal MRI.")
+    mode = st.radio(
+        "Mode",
+        ["✨ Interactive demo", "🩻 Analyze my scans"],
+        help="The demo uses a synthetic phantom, so you can explore every feature without scans or model weights.",
+    )
+    st.divider()
+    st.markdown("**Patient**")
+    patient_id = st.text_input("Patient ID", value="DEMO-001" if mode.startswith("✨") else "")
+    st.divider()
+    st.markdown(
+        "<span class='step'><b>Model</b> · MONAI 3D U-Net<br><b>Input</b> · T1, ADC, T2, FLAIR<br>"
+        "<b>Output</b> · tumor mask, volume, change</span>",
+        unsafe_allow_html=True,
+    )
+
+# ---------------------------------------------------------------- hero
+st.markdown(
+    """
+<div class="hero">
+  <h1>See how a brain tumor is responding to treatment.</h1>
+  <p>Upload a patient's MRI before and after treatment. A 3D U-Net segments the tumor in both,
+     measures it, and shows exactly where it grew or shrank, slice by slice.</p>
+  <div class="pills">
+    <span class="pill">3D U-Net · MONAI</span><span class="pill">4 MRI modalities</span>
+    <span class="pill">Slice-by-slice change map</span><span class="pill">Patient timeline</span>
+    <span class="pill">One-click report</span>
+  </div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
+
+tab_analyze, tab_timeline, tab_how = st.tabs(["Analysis", "Patient timeline", "How it works"])
+
+# ---------------------------------------------------------------- analysis tab
+with tab_analyze:
+    if mode.startswith("✨"):
+        st.info("You're in demo mode: the scans below are a **synthetic phantom**, not patient data.", icon="✨")
+        if st.button("Run demo analysis", type="primary", use_container_width=True) or "result" not in st.session_state:
+            mp, vp, mq, vq = demo_case()
+            st.session_state.update(
+                result=compute_result(mp, mq), mask_pre=mp, mask_post=mq, vol_pre=vp, vol_post=vq,
+                demo=True, pid=patient_id or "DEMO-001",
+            )
+    else:
+        if st.session_state.get("demo"):  # leaving demo mode: drop demo results
+            for k in ("result", "mask_pre", "mask_post", "vol_pre", "vol_post", "demo", "pid"):
+                st.session_state.pop(k, None)
+        if not model_available():
+            st.warning(
+                f"Model weights not found at `{MODEL_PATH}`. Add the trained file to analyze real scans, "
+                "or switch to the interactive demo in the sidebar.",
+                icon="⚠️",
+            )
+        c_pre, c_post = st.columns(2, gap="large")
+        uploads = {}
+        for col, phase, title in [(c_pre, "pre", "Before treatment"), (c_post, "post", "After treatment")]:
+            with col:
+                st.markdown(f"#### {title}")
+                grid = st.columns(2)
+                for i, m in enumerate(MODALITIES):
+                    with grid[i % 2]:
+                        uploads[(phase, m)] = st.file_uploader(m, type=["nii", "gz"], key=f"{phase}_{m}")
+                done = sum(uploads[(phase, m)] is not None for m in MODALITIES)
+                st.progress(done / 4, text=f"{done} of 4 modalities uploaded")
+
+        ready = all(uploads.values()) and patient_id.strip() and model_available()
+        if st.button("Analyze scans", type="primary", use_container_width=True, disabled=not ready):
+            visit_date = datetime.date.today().isoformat()
+            base_dir = os.path.join("uploads", "patients", patient_id, visit_date)
+            files = {"pre": {}, "post": {}}
+            for (phase, m), f in uploads.items():
+                files[phase][m] = save_uploaded_file(f, base_dir, f"{phase}_{m}.nii.gz")
+            try:
+                from backend.inference_progression import infer_with_image
+
+                model = get_model()
+                with st.status("Analyzing…", expanded=True) as status:
+                    st.write("Segmenting pre-treatment scan")
+                    mp, vp = infer_with_image(model, files["pre"])
+                    st.write("Segmenting post-treatment scan")
+                    mq, vq = infer_with_image(model, files["post"])
+                    st.write("Measuring change")
+                    result = compute_result(mp, mq)
+                    status.update(label="Analysis complete", state="complete")
+                db = SessionLocal()
+                db.add(Visit(patient_id=patient_id, visit_date=datetime.datetime.now(),
+                             tumor_volume=result["volume_post"], percent_change=result["percent_change"],
+                             status=result["status"]))
+                db.commit()
+                db.close()
+                st.session_state.update(result=result, mask_pre=mp, mask_post=mq, vol_pre=vp, vol_post=vq,
+                                        pid=patient_id, demo=False)
+            except Exception as e:  # show a friendly error instead of a traceback
+                st.error(f"Analysis failed: {e}")
+        elif not patient_id.strip():
+            st.caption("Enter a patient ID in the sidebar to enable analysis.")
+
+    # ------------------------------------------------------------ results
+    if "result" in st.session_state:
+        r = st.session_state.result
+        mp, mq = st.session_state.mask_pre, st.session_state.mask_post
+        vp, vq = st.session_state.vol_pre, st.session_state.vol_post
+        pc = r["percent_change"]
+        color, bg, label = status_style(pc)
+
+        st.markdown("### Results")
+        a, b, c, d = st.columns(4)
+        with a:
+            card("Before treatment", f"{r['volume_pre']:,.0f}", "tumor voxels")
+        with b:
+            card("After treatment", f"{r['volume_post']:,.0f}", "tumor voxels")
+        with c:
+            card("Change", f"{pc:+.1f}%", "relative to baseline", color)
+        with d:
+            card("Assessment", f"<span class='badge' style='color:{color};background:{bg}'>{label}</span>",
+                 r["status"])
+
+        st.markdown("#### Explore the scans")
+        o1, o2, o3 = st.columns([2, 1, 1])
+        with o2:
+            modality = st.selectbox("Modality", MODALITIES, index=MODALITIES.index("FLAIR"))
+        with o3:
+            plane = st.selectbox("Plane", ["Axial", "Coronal", "Sagittal"])
+        axis = {"Axial": 2, "Coronal": 1, "Sagittal": 0}[plane]
+        default = best_slice(mp, mq, axis)
+        with o1:
+            idx = st.slider("Slice", 0, mp.shape[axis] - 1, default,
+                            help="Starts on the slice with the most tumor.")
+        show = st.toggle("Show segmentation", value=True)
+
+        i1, i2, i3 = st.columns(3)
+        img_pre = overlay(vp[modality], mp, idx, axis, show_mask=show)
+        img_post = overlay(vq[modality], mq, idx, axis, show_mask=show)
+        img_diff = difference(vq[modality], mp, mq, idx, axis)
+        i1.image(img_pre, caption="Before treatment", use_container_width=True)
+        i2.image(img_post, caption="After treatment", use_container_width=True)
+        i3.image(img_diff, caption="Change map", use_container_width=True)
+        st.markdown(
+            "<p class='legend'><span><i class='dot' style='background:#38BDF8'></i>Segmented tumor</span>"
+            "<span><i class='dot' style='background:#F87171'></i>New tumor</span>"
+            "<span><i class='dot' style='background:#34D399'></i>Resolved</span>"
+            "<span><i class='dot' style='background:#A78BFA'></i>Unchanged</span></p>",
+            unsafe_allow_html=True,
         )
-        db.add(visit)
-        db.commit()
 
-        # -------------------------------
-        # Display results
-        # -------------------------------
-        st.success(f"✅ Tumor Volume Pre-treatment: **{result['volume_pre']:.2f} mm³**")
-        st.success(f"✅ Tumor Volume Post-treatment: **{result['volume_post']:.2f} mm³**")
-        st.info(f"📊 Percent Change: {result['percent_change']:.2f}%")
-        st.info(f"📌 Status: {result['status']}")
+        area_pre = mp.sum(axis=tuple(i for i in range(3) if i != axis))
+        area_post = mq.sum(axis=tuple(i for i in range(3) if i != axis))
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(y=area_pre, name="Before", line=dict(color="#94A3B8")))
+        fig.add_trace(go.Scatter(y=area_post, name="After", line=dict(color="#38BDF8"), fill="tonexty",
+                                 fillcolor="#38BDF822"))
+        fig.add_vline(x=idx, line_dash="dot", line_color="#E5ECF6")
+        fig.update_layout(title="Tumor area per slice", height=260, margin=dict(l=10, r=10, t=40, b=10),
+                          paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                          xaxis_title=f"{plane} slice", yaxis_title="voxels", legend=dict(orientation="h"))
+        st.plotly_chart(fig, use_container_width=True)
 
-        # Optional: show middle slice of difference mask
-        # mid_slice = result['difference_mask'].shape[2] // 2
-        # st.image(result['difference_mask'][:, :, mid_slice],
-        #          caption="Difference Mask (middle slice)",
-        #          use_column_width=True)
-        
-        
-        
-        
-        # Optional: show middle slice of difference mask
-        # mid_slice = result['difference_mask'].shape[2] // 2
+        pid = st.session_state.get("pid", "patient")
+        report = html_report(pid, r, overlay(vp["FLAIR"], mp, default, axis),
+                             overlay(vq["FLAIR"], mq, default, axis),
+                             difference(vq["FLAIR"], mp, mq, default, axis), demo=st.session_state.get("demo", False))
+        d1, d2 = st.columns(2)
+        d1.download_button("⬇️ Download report (HTML)", report, file_name=f"report_{pid}.html",
+                           mime="text/html", use_container_width=True)
+        csv = pd.DataFrame([{"patient_id": pid, "volume_pre": r["volume_pre"], "volume_post": r["volume_post"],
+                             "percent_change": pc, "status": r["status"]}]).to_csv(index=False)
+        d2.download_button("⬇️ Download measurements (CSV)", csv, file_name=f"measurements_{pid}.csv",
+                           mime="text/csv", use_container_width=True)
 
-        # diff_slice = result['difference_mask'][:, :, mid_slice]
+# ---------------------------------------------------------------- timeline tab
+with tab_timeline:
+    if mode.startswith("✨"):
+        dates = pd.date_range(end=datetime.date.today(), periods=5, freq="45D")
+        df = pd.DataFrame({"Patient ID": "DEMO-001", "Date": dates,
+                           "Tumor Volume": [16500, 15200, 13100, 13400, 17000],
+                           "Percent Change (%)": [0, -7.9, -13.8, 2.3, 26.9]})
+        st.caption("Sample timeline for the demo patient (synthetic values).")
+    else:
+        db = SessionLocal()
+        visits = db.query(Visit).order_by(Visit.visit_date.asc()).all()
+        db.close()
+        df = pd.DataFrame([{"Patient ID": v.patient_id, "Date": v.visit_date, "Tumor Volume": v.tumor_volume,
+                            "Percent Change (%)": v.percent_change, "Status": v.status} for v in visits])
+    if df.empty:
+        st.info("No visits recorded yet. Analyze a patient's scans to start their timeline.")
+    else:
+        pick = st.selectbox("Patient", sorted(df["Patient ID"].unique()))
+        sub = df[df["Patient ID"] == pick]
+        fig = go.Figure(go.Scatter(x=sub["Date"], y=sub["Tumor Volume"], mode="lines+markers",
+                                   line=dict(color="#38BDF8", width=3), marker=dict(size=10)))
+        fig.update_layout(title=f"Tumor volume over time · {pick}", height=360,
+                          paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                          yaxis_title="tumor voxels", margin=dict(l=10, r=10, t=40, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+        st.dataframe(sub, use_container_width=True, hide_index=True)
 
-        # # Map values: -1 → 0, 0 → 127, +1 → 255 (for safe visualization)
-        # diff_slice_vis = ((diff_slice + 1) * 127.5).astype("uint8")
+# ---------------------------------------------------------------- how it works
+with tab_how:
+    st.markdown(
+        """
+**1. Upload.** Four MRI modalities (T1, ADC, T2, FLAIR) for each scan, in NIfTI format.
 
-        # st.image(
-        # diff_slice_vis,
-        # caption="Difference Mask (middle slice)",
-        # width=500
-        # )
+**2. Preprocess.** Each volume is clipped, resized to 128×128×128 and scaled to 0–1, then the four are stacked as channels.
 
+**3. Segment.** A MONAI 3D U-Net (channels 16→256, residual units) predicts a tumor mask using sliding-window inference over 96³ patches.
 
-    except Exception as e:
-        st.error(f"❌ Inference failed:\n{e}")
+**4. Compare.** Tumor size is measured in both scans; the change map shows new, resolved and unchanged tumor voxel by voxel.
 
-# -------------------------------
-# Dashboard
-# -------------------------------
-st.header("📊 Patient Dashboard")
-visits = db.query(Visit).order_by(Visit.visit_date.asc()).all()
+**5. Track.** Every analysis is saved as a visit, building a timeline per patient.
+"""
+    )
+    st.markdown(
+        "**Known limitations:** sizes are voxel counts in the resampled 128³ space (not true mm³); "
+        "scans are not co-registered; binary tumor mask only; the assessment is not a clinical criterion such as RANO."
+    )
 
-if visits:
-    df = pd.DataFrame([{
-        "Patient ID": v.patient_id,
-        "Date": v.visit_date,
-        "Tumor Volume (mm³)": v.tumor_volume,
-        "Percent Change (%)": getattr(v, "percent_change", 0.0),
-        "Status": v.status
-    } for v in visits])
-
-    st.dataframe(df, use_container_width=True)
-    # st.subheader("📈 Tumor Volume Trend")
-    # st.line_chart(df.set_index("Date")["Tumor Volume (mm³)"])
-else:
-    st.info("No patient records yet.")
+st.markdown(
+    "<p class='disclaimer'>Research software for education and portfolio purposes. Not a medical device and not "
+    "intended for diagnosis or treatment decisions.</p>",
+    unsafe_allow_html=True,
+)

@@ -4,6 +4,16 @@ Segment brain tumors in multi-modal MRI with a 3D U-Net, measure tumor size, and
 
 > ⚠️ Research and portfolio project. Not a medical device and not validated for clinical use.
 
+![NeuroTrack app](docs/screenshot.png)
+
+## Highlights
+
+- **Interactive demo mode:** explore every feature instantly on a synthetic phantom, with no scans or model weights needed.
+- **Slice-by-slice viewer:** scroll any plane (axial, coronal, sagittal) and modality, with the tumor mask overlaid on the before and after scans.
+- **Change map:** new tumor in red, resolved in green, unchanged in violet.
+- **Tumor area per slice** chart and **patient timeline** across visits.
+- **One-click report:** a polished, self-contained HTML report plus CSV measurements.
+
 ## What it does
 
 1. You upload two MRI studies for one patient: pre-treatment and post-treatment, each with four modalities (T1, ADC, T2, FLAIR) in NIfTI format.
@@ -30,6 +40,9 @@ flowchart LR
 | `backend/model.py` | Builds the 3D U-Net (channels 16→256, 2 residual units) and loads weights |
 | `backend/inference_progression.py` | Preprocessing, sliding-window inference, volume and progression logic |
 | `backend/database.py` | SQLAlchemy models for patients and visits |
+| `backend/metrics.py` | Tumor volume and progression logic (pure NumPy) |
+| `backend/visuals.py` | Slice overlays, change map, HTML report |
+| `backend/demo.py` | Synthetic phantom for demo mode |
 
 ## Setup
 
@@ -48,6 +61,10 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+No weights yet? The app opens in **Interactive demo** mode, so you can try everything straight away.
+
+![Report](docs/report.png)
+
 ## Input
 
 Per visit, 8 files in `.nii` or `.nii.gz`:
@@ -61,7 +78,7 @@ The channel order must match the order the model was trained with.
 
 ## Tech
 
-PyTorch · MONAI · NiBabel · Streamlit · SQLAlchemy / SQLite · pandas · Matplotlib
+PyTorch · MONAI · NiBabel · Streamlit · Plotly · SQLAlchemy / SQLite · pandas · Pillow
 
 ## Limitations
 
